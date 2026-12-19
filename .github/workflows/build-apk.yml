@@ -1,0 +1,68 @@
+name: Build Android APK
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Publish a prerelease with a directly downloadable APK
+        type: boolean
+        default: true
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+      - name: Detect complete wrapper
+        id: wrapper
+        shell: bash
+        run: |
+          if [[ -f gradlew && -f gradlew.bat && -f gradle/wrapper/gradle-wrapper.jar && -f gradle/wrapper/gradle-wrapper.properties ]]; then
+            echo "complete=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "complete=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: gradle/actions/setup-gradle@v6
+        if: steps.wrapper.outputs.complete == 'false'
+        with:
+          gradle-version: '8.7'
+          validate-wrappers: false
+      - name: Build with wrapper
+        if: steps.wrapper.outputs.complete == 'true'
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+      - name: Build without wrapper
+        if: steps.wrapper.outputs.complete == 'false'
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lab-timer-debug
+          path: app/build/outputs/apk/debug/*.apk
+          retention-days: 14
+          if-no-files-found: error
+  release:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: lab-timer-debug
+          path: apk
+      - name: Publish prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: debug-${{ github.run_number }}-${{ github.run_attempt }}
+        run: gh release create "$TAG" apk/*.apk --prerelease --target "${{ github.sha }}" --title "LabTimer $TAG" --notes "Debug APK for offline installation."
